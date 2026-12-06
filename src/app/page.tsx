@@ -1,69 +1,122 @@
-import Image from "next/image";
+'use client';
 
-export default function Home() {
+import Link from 'next/link';
+import { ArrowLeftRight, Boxes, ScanLine, Truck } from 'lucide-react';
+import { useInventory } from '@/lib/mockStore';
+
+export default function DashboardPage() {
+  const { balances, transfers, stores, variants, activeStoreId } = useInventory();
+
+  const totalAvailable = balances.reduce((sum, b) => sum + b.availableQty, 0);
+  const totalInTransit = balances.reduce((sum, b) => sum + b.inTransitQty, 0);
+  const lowStockCount = balances.filter((b) => b.availableQty <= 4).length;
+  const activeStore = stores.find((s) => s.id === activeStoreId);
+
+  const kpis = [
+    {
+      label: 'Total Available Stock',
+      value: totalAvailable,
+      sub: 'Across all Indian stores',
+      icon: Boxes,
+    },
+    {
+      label: 'Units In Transit',
+      value: totalInTransit,
+      sub: `${transfers.filter((t) => t.status === 'IN_TRANSIT').length} active challans`,
+      icon: Truck,
+    },
+    {
+      label: 'Low Stock Alerts',
+      value: lowStockCount,
+      sub: 'Store variants with ≤ 4 units',
+      icon: ArrowLeftRight,
+    },
+  ];
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold text-stone-900">Inventory Overview</h1>
+          <p className="text-sm text-stone-600">
+            Active branch context: <span className="font-medium text-stone-900">{activeStore?.name}</span> •{' '}
+            {variants.length} active SKUs
           </p>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
+
+        <div className="flex items-center gap-3">
+          <Link
+            href="/scan"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#1C1B1A] text-[#FAF7F2] text-sm font-medium hover:bg-stone-800 transition"
           >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
+            <ScanLine className="w-4 h-4 text-[#D4AF37]" />
+            Open QR Scanner
+          </Link>
+          <Link
+            href="/transfers/new"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#B69352] text-[#1C1B1A] text-sm font-semibold hover:opacity-95 transition"
           >
-            Documentation
-          </a>
+            Dispatch Transfer
+          </Link>
         </div>
-      </main>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {kpis.map((kpi) => {
+          const Icon = kpi.icon;
+          return (
+            <div
+              key={kpi.label}
+              className="bg-white border border-stone-200 rounded-xl p-5 flex items-start justify-between"
+            >
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+                  {kpi.label}
+                </p>
+                <p className="text-3xl font-bold text-stone-900 mt-1">{kpi.value}</p>
+                <p className="text-xs text-stone-500 mt-1">{kpi.sub}</p>
+              </div>
+              <div className="p-2.5 rounded-lg bg-[#FAF7F2] border border-stone-200">
+                <Icon className="w-5 h-5 text-[#9A7838]" />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="bg-white border border-stone-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
+          <h2 className="font-semibold text-stone-900">Inter-Store Transfer Challans</h2>
+          <Link href="/transfers" className="text-sm text-[#9A7838] font-medium hover:underline">
+            View all →
+          </Link>
+        </div>
+        <div className="divide-y divide-stone-100">
+          {transfers.map((tr) => {
+            const from = stores.find((s) => s.id === tr.fromStoreId)?.name;
+            const to = stores.find((s) => s.id === tr.toStoreId)?.name;
+            return (
+              <div key={tr.id} className="px-5 py-3.5 flex items-center justify-between text-sm">
+                <div>
+                  <span className="font-semibold text-stone-900">#{tr.challanNo}</span>
+                  <span className="text-stone-600 ml-2">
+                    {from} → {to}
+                  </span>
+                </div>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                    tr.status === 'IN_TRANSIT'
+                      ? 'bg-amber-100 text-amber-900'
+                      : 'bg-emerald-100 text-emerald-900'
+                  }`}
+                >
+                  {tr.status}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 }

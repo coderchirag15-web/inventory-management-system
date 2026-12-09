@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { ArrowRight, PackageCheck, Plus, Truck } from 'lucide-react';
-import { useInventory } from '@/lib/mockStore';
+import { useInventory } from '@/lib/mockstore';
 
 export default function TransfersListPage() {
   const { transfers, stores, variants } = useInventory();

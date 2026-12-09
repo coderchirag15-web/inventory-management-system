@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { ArrowLeftRight, Boxes, ScanLine, Truck } from 'lucide-react';
-import { useInventory } from '@/lib/mockStore';
+import { useInventory } from '@/lib/mockstore';
 
 export default function DashboardPage() {
   const { balances, transfers, stores, variants, activeStoreId } = useInventory();

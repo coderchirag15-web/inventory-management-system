@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useInventory } from '@/lib/mockStore';
+import { useInventory } from '@/lib/mockstore';
 
 const LOW_STOCK_THRESHOLD = 2;
 

@@ -2,92 +2,105 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Lock } from 'lucide-react';
-import { getSupabaseBrowserClient } from '@/lib/supabaseBrowser';
+import { createBrowserClient } from '@supabase/ssr';
+import { Lock, Mail } from 'lucide-react';
 
 export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    const supabase = getSupabaseBrowserClient();
-    if (!supabase) {
-      setError('Supabase env keys are not set yet. You can still use the role switcher in demo mode.');
-      return;
-    }
-
     setLoading(true);
-    const { error: authError } = await supabase.auth.signInWithPassword({ email, password });
-    setLoading(false);
 
-    if (authError) {
-      setError(authError.message);
-      return;
+    try {
+      const supabase = createBrowserClient(
+        process.env.NEXT_PUBLIC_SUPABASE_URL!,
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+      );
+
+      const { error: signInError } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password,
+      });
+
+      if (signInError) {
+        setError(signInError.message);
+        setLoading(false);
+        return;
+      }
+
+      router.push('/');
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to sign in.');
+      setLoading(false);
     }
-
-    router.push('/');
-    router.refresh();
   };
 
   return (
-    <div className="max-w-md mx-auto mt-10 bg-white border border-stone-200 rounded-xl p-6 space-y-5">
-      <div className="flex items-center gap-2.5">
-        <div className="p-2 rounded-lg bg-[#FAF7F2] border border-stone-200">
-          <Lock className="w-5 h-5 text-[#9A7838]" />
+    <div className="min-h-screen flex items-center justify-center bg-[#FAF7F2] px-4">
+      <div className="w-full max-w-md rounded-2xl border border-stone-200 bg-white p-8 shadow-sm space-y-6">
+        <div className="space-y-1">
+          <p className="text-xs font-semibold uppercase tracking-widest text-[#9A7838]">
+            Amrin Khan • Retail Operations
+          </p>
+          <h1 className="text-2xl font-bold text-stone-900">Store & Studio Sign In</h1>
+          <p className="text-xs text-stone-500">
+            Mumbai Studio • Delhi Studio • Vadodara Boutique
+          </p>
         </div>
-        <div>
-          <h1 className="text-xl font-semibold text-stone-900">Staff & Owner Sign In</h1>
-          <p className="text-xs text-stone-500">Amrin Khan Multi-Store Inventory</p>
-        </div>
+
+        {error && (
+          <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            {error}
+          </div>
+        )}
+
+        <form onSubmit={handleLogin} className="space-y-4">
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-stone-700">Work Email</label>
+            <div className="relative">
+              <Mail className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="manager@amrinkhanpret.com"
+                className="w-full pl-9 pr-3 py-2 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#B69352]"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-xs font-medium text-stone-700">Password</label>
+            <div className="relative">
+              <Lock className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full pl-9 pr-3 py-2 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#B69352]"
+              />
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={loading}
+            className="w-full py-2.5 rounded-lg bg-[#1C1B1A] text-[#FAF7F2] text-sm font-medium hover:bg-stone-800 disabled:opacity-50"
+          >
+            {loading ? 'Signing in...' : 'Sign In'}
+          </button>
+        </form>
       </div>
-
-      {error && (
-        <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
-          {error}
-        </div>
-      )}
-
-      <form onSubmit={handleLogin} className="space-y-4">
-        <div>
-          <label className="block text-xs font-semibold uppercase text-stone-500 mb-1">
-            Work Email
-          </label>
-          <input
-            type="email"
-            required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="name@amrinkhanpret.com"
-            className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm"
-          />
-        </div>
-
-        <div>
-          <label className="block text-xs font-semibold uppercase text-stone-500 mb-1">
-            Password
-          </label>
-          <input
-            type="password"
-            required
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm"
-          />
-        </div>
-
-        <button
-          type="submit"
-          disabled={loading}
-          className="w-full py-2.5 rounded-lg bg-[#1C1B1A] text-[#FAF7F2] text-sm font-semibold hover:bg-stone-800 disabled:opacity-60"
-        >
-          {loading ? 'Signing in...' : 'Sign In'}
-        </button>
-      </form>
     </div>
   );
 }

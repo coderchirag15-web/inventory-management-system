@@ -1,28 +1,16 @@
 'use client';
 
 import { useState } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { createBrowserClient } from '@supabase/ssr';
-import { Crown, Lock, Mail, ScanLine, Store } from 'lucide-react';
-import { Role } from '@/lib/types';
+import { Lock, Mail, ScanLine, Store } from 'lucide-react';
 import { ROLE_META } from '@/lib/rbac';
+import { Role } from '@/lib/types';
 
-const ROLE_CARDS: Array<{
-  role: Role;
-  shortLabel: string;
-  icon: typeof Crown;
-}> = [
-  { role: 'OWNER_ADMIN', shortLabel: 'Owner / HQ', icon: Crown },
-  { role: 'STORE_MANAGER', shortLabel: 'Manager', icon: Store },
-  { role: 'STORE_STAFF', shortLabel: 'Store Staff', icon: ScanLine },
-];
-
-export default function LoginPage() {
+export default function StoreLoginPage() {
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const nextParam = searchParams.get('next');
-
-  const [selectedRole, setSelectedRole] = useState<Role>('OWNER_ADMIN');
+  const [selectedRole, setSelectedRole] = useState<'STORE_MANAGER' | 'STORE_STAFF'>('STORE_MANAGER');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -52,23 +40,43 @@ export default function LoginPage() {
 
       const meRes = await fetch('/api/me', { cache: 'no-store' });
       const meData = await meRes.json();
-      const actualRole: Role = meData?.profile?.role ?? 'STORE_STAFF';
+      const profile = meData?.profile;
 
-      if (actualRole !== selectedRole) {
+      if (profile?.role === 'OWNER_ADMIN') {
+        router.replace('/');
+        router.refresh();
+        return;
+      }
+
+      if (profile?.status === 'PENDING') {
         await supabase.auth.signOut();
         setError(
-          `This account is registered as ${ROLE_META[actualRole].label}. Switch the role tab above to ${ROLE_META[actualRole].label} to sign in.`
+          `Your account is awaiting Owner / HQ approval (requested: ${
+            profile.requestedRole === 'STORE_MANAGER' ? 'Store Manager' : 'Store Staff'
+          }). Ask HQ to approve your profile on the Team panel.`
         );
         setLoading(false);
         return;
       }
 
-      const destination =
-        nextParam && nextParam !== '/login'
-          ? nextParam
-          : ROLE_META[actualRole].defaultHome;
+      if (profile?.status === 'REJECTED') {
+        await supabase.auth.signOut();
+        setError('Your access request was declined by HQ. Contact your Store Manager or Owner.');
+        setLoading(false);
+        return;
+      }
 
-      router.replace(destination);
+      const actualRole = (profile?.role as Role) ?? 'STORE_STAFF';
+      if (actualRole !== selectedRole) {
+        await supabase.auth.signOut();
+        setError(
+          `Your approved role is ${ROLE_META[actualRole].label}. Switch the tab above to ${ROLE_META[actualRole].label} to sign in.`
+        );
+        setLoading(false);
+        return;
+      }
+
+      router.replace(ROLE_META[actualRole].defaultHome);
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in.');
@@ -91,45 +99,44 @@ export default function LoginPage() {
           </p>
         </div>
 
-        {/* 3-Role Selector */}
-        <div className="space-y-2">
-          <label className="block text-xs font-medium text-stone-700">
-            Select Portal Role
-          </label>
-          <div className="grid grid-cols-3 gap-2">
-            {ROLE_CARDS.map(({ role, shortLabel, icon: Icon }) => {
-              const active = selectedRole === role;
-              return (
-                <button
-                  key={role}
-                  type="button"
-                  onClick={() => {
-                    setSelectedRole(role);
-                    setError('');
-                  }}
-                  className={`flex flex-col items-center gap-1 rounded-xl border px-2.5 py-2.5 text-xs font-medium transition-colors ${
-                    active
-                      ? 'border-[#1C1B1A] bg-[#1C1B1A] text-[#FAF7F2]'
-                      : 'border-stone-200 bg-[#FAF7F2] text-stone-700 hover:border-stone-300'
-                  }`}
-                >
-                  <Icon
-                    className={`w-4 h-4 ${
-                      active ? 'text-[#D4AF37]' : 'text-stone-500'
-                    }`}
-                  />
-                  <span>{shortLabel}</span>
-                </button>
-              );
-            })}
-          </div>
-          <p className="rounded-lg border border-stone-200 bg-[#FAF7F2] px-3 py-2 text-[11px] text-stone-600">
-            <strong className="text-stone-900">
-              {ROLE_META[selectedRole].label}:
-            </strong>{' '}
-            {ROLE_META[selectedRole].subtitle}
-          </p>
+        <div className="grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedRole('STORE_MANAGER');
+              setError('');
+            }}
+            className={`flex items-center justify-center gap-2 rounded-xl border py-2.5 text-xs font-semibold transition-colors ${
+              selectedRole === 'STORE_MANAGER'
+                ? 'border-[#1C1B1A] bg-[#1C1B1A] text-[#FAF7F2]'
+                : 'border-stone-200 bg-[#FAF7F2] text-stone-700'
+            }`}
+          >
+            <Store className="w-4 h-4 text-[#D4AF37]" />
+            Store Manager
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedRole('STORE_STAFF');
+              setError('');
+            }}
+            className={`flex items-center justify-center gap-2 rounded-xl border py-2.5 text-xs font-semibold transition-colors ${
+              selectedRole === 'STORE_STAFF'
+                ? 'border-[#1C1B1A] bg-[#1C1B1A] text-[#FAF7F2]'
+                : 'border-stone-200 bg-[#FAF7F2] text-stone-700'
+            }`}
+          >
+            <ScanLine className="w-4 h-4 text-[#D4AF37]" />
+            Store Staff
+          </button>
         </div>
+
+        <p className="rounded-lg border border-stone-200 bg-[#FAF7F2] px-3 py-2 text-[11px] text-stone-600">
+          <strong className="text-stone-900">{ROLE_META[selectedRole].label}:</strong>{' '}
+          {ROLE_META[selectedRole].subtitle}
+        </p>
 
         <form onSubmit={handleSignIn} className="space-y-4">
           <div>
@@ -177,11 +184,18 @@ export default function LoginPage() {
             disabled={loading}
             className="w-full rounded-xl bg-[#1C1B1A] py-2.5 text-sm font-semibold text-[#FAF7F2] hover:bg-stone-800 disabled:opacity-50"
           >
-            {loading
-              ? 'Signing In...'
-              : `Sign In as ${ROLE_META[selectedRole].label}`}
+            {loading ? 'Signing In...' : `Sign In as ${ROLE_META[selectedRole].label}`}
           </button>
         </form>
+
+        <div className="pt-3 border-t border-stone-200 flex items-center justify-between text-xs text-stone-600">
+          <Link href="/signup" className="font-medium text-stone-900 hover:underline">
+            New Staff / Manager? Sign Up →
+          </Link>
+          <Link href="/owner/login" className="text-[#9A7838] font-semibold hover:underline">
+            Owner / HQ Portal
+          </Link>
+        </div>
       </div>
     </div>
   );

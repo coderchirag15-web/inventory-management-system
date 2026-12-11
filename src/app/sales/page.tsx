@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { ReceiptText, RotateCcw } from 'lucide-react';
 import { QrScannerBox } from '@/components/QrScannerBox';
-import { useInventory } from '@/lib/mockStore';
+import { useInventory } from '@/lib/mockstore';
 import { Variant } from '@/lib/types';
 
 export default function SalesAndReturnsPage() {

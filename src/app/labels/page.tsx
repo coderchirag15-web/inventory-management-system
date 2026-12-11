@@ -1,7 +1,7 @@
 'use client';
 
 import { Printer } from 'lucide-react';
-import { useInventory } from '@/lib/mockStore';
+import { useInventory } from '@/lib/mockstore';
 import { QrTagCard } from '@/components/QrTagCard';
 
 export default function LabelsPage() {

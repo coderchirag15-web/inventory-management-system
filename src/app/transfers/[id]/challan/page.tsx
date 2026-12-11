@@ -1,7 +1,7 @@
 'use client';
 
 import { useParams, useRouter } from 'next/navigation';
-import { useInventory } from '@/lib/mockStore';
+import { useInventory } from '@/lib/mockstore';
 
 export default function TransferChallanPrintPage() {
   const params = useParams<{ id: string }>();

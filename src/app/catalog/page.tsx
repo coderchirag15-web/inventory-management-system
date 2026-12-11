@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Search, Upload } from 'lucide-react';
-import { useInventory } from '@/lib/mockStore';
+import { useInventory } from '@/lib/mockstore';
 
 export default function CatalogStockPage() {
   const { variants, balances, stores, currentRole } = useInventory();

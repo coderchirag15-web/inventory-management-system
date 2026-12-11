@@ -1,7 +1,7 @@
 'use client';
 
 import { Bell, CheckCheck } from 'lucide-react';
-import { useInventory } from '@/lib/mockStore';
+import { useInventory } from '@/lib/mockstore';
 
 export default function NotificationsPage() {
   const { notifications, markAllNotificationsRead } = useInventory();

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 import {
   AppNotification,
   InventoryBalance,
@@ -127,6 +127,7 @@ interface InventoryContextType {
   transfers: TransferChallan[];
   notifications: AppNotification[];
   movements: StockMovement[];
+  refreshFromBackend: () => Promise<void>;
   dispatchTransfer: (
     fromStoreId: string,
     toStoreId: string,
@@ -150,7 +151,7 @@ const InventoryContext = createContext<InventoryContextType | null>(null);
 export function InventoryProvider({ children }: { children: React.ReactNode }) {
   const [currentRole, setCurrentRole] = useState<Role>('OWNER_ADMIN');
   const [activeStoreId, setActiveStoreId] = useState<string>('store-mum');
-  const [stores] = useState<Store[]>(INITIAL_STORES);
+  const [stores, setStores] = useState<Store[]>(INITIAL_STORES);
   const [variants, setVariants] = useState<Variant[]>(INITIAL_VARIANTS);
   const [balances, setBalances] = useState<InventoryBalance[]>(INITIAL_BALANCES);
   const [transfers, setTransfers] = useState<TransferChallan[]>(INITIAL_TRANSFERS);
@@ -159,6 +160,26 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
 
   const nowLabel = () =>
     new Date().toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+
+  const refreshFromBackend = async () => {
+    try {
+      const res = await fetch('/api/bootstrap', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.stores) && data.stores.length > 0) setStores(data.stores);
+      if (Array.isArray(data.variants) && data.variants.length > 0) setVariants(data.variants);
+      if (Array.isArray(data.balances) && data.balances.length > 0) setBalances(data.balances);
+      if (Array.isArray(data.transfers)) setTransfers(data.transfers);
+      if (Array.isArray(data.movements)) setMovements(data.movements);
+      if (Array.isArray(data.notifications)) setNotifications(data.notifications);
+    } catch {
+      // Keep current local state when backend DB is not yet connected
+    }
+  };
+
+  useEffect(() => {
+    void refreshFromBackend();
+  }, []);
 
   const dispatchTransfer = (
     fromStoreId: string,
@@ -212,6 +233,30 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     ]);
 
     setTransfers((prev) => [newChallan, ...prev]);
+
+    const payloadItems = items
+      .map((line) => {
+        const sku = variants.find((v) => v.id === line.variantId)?.sku;
+        return sku ? { sku, qty: line.qty } : null;
+      })
+      .filter((x): x is { sku: string; qty: number } => x !== null);
+
+    void fetch('/api/transfers/dispatch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fromStoreId,
+        toStoreId,
+        carrier,
+        actorRole: currentRole,
+        items: payloadItems,
+      }),
+    })
+      .then((res) => {
+        if (res.ok) void refreshFromBackend();
+      })
+      .catch(() => {});
+
     return newChallan;
   };
 
@@ -283,6 +328,19 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     };
 
     setNotifications((prev) => [alert, ...prev]);
+
+    void fetch(`/api/transfers/${encodeURIComponent(transferId)}/receive`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: verifiedItems,
+        actorRole: currentRole,
+      }),
+    })
+      .then((res) => {
+        if (res.ok) void refreshFromBackend();
+      })
+      .catch(() => {});
   };
 
   const importVariants = (rows: ImportVariantRow[]) => {
@@ -359,6 +417,16 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     if (batchMovements.length > 0) {
       setMovements((prev) => [...batchMovements, ...prev]);
     }
+
+    void fetch('/api/catalog/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rows, actorRole: currentRole }),
+    })
+      .then((res) => {
+        if (res.ok) void refreshFromBackend();
+      })
+      .catch(() => {});
   };
 
   const recordSaleOrReturn = (
@@ -381,6 +449,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     }
 
     const delta = type === 'SALE' ? -qty : qty;
+    const sku = variants.find((v) => v.id === variantId)?.sku;
 
     setBalances((prev) => {
       const exists = prev.some((b) => b.storeId === storeId && b.variantId === variantId);
@@ -408,11 +477,31 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       ...prev,
     ]);
 
+    if (sku) {
+      void fetch('/api/sales', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          storeId,
+          sku,
+          type,
+          qty,
+          reference: billOrNote,
+          actorRole: currentRole,
+        }),
+      })
+        .then((res) => {
+          if (res.ok) void refreshFromBackend();
+        })
+        .catch(() => {});
+    }
+
     return { ok: true };
   };
 
   const markAllNotificationsRead = () => {
     setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    void fetch('/api/notifications', { method: 'PATCH' }).catch(() => {});
   };
 
   return (
@@ -428,6 +517,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
         transfers,
         notifications,
         movements,
+        refreshFromBackend,
         dispatchTransfer,
         receiveTransfer,
         importVariants,

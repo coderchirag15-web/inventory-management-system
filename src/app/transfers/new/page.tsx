@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Send, Trash2 } from 'lucide-react';
 import { QrScannerBox } from '@/components/QrScannerBox';
-import { useInventory } from '@/lib/mockStore';
+import { useInventory } from '@/lib/mockstore';
 
 interface DraftLine {
   variantId: string;

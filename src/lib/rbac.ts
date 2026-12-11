@@ -60,4 +60,5 @@ export function canRoleAccessPath(role: Role, pathname: string): boolean {
     if (prefix === '/') return pathname === '/';
     return pathname === prefix || pathname.startsWith(`${prefix}/`);
   });
-}
+}export type Role = 'OWNER_ADMIN' | 'STORE_MANAGER' | 'STORE_STAFF';
+export type AccountStatus = 'PENDING' | 'APPROVED' | 'REJECTED';

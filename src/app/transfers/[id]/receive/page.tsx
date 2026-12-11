@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { CheckCircle2 } from 'lucide-react';
 import { QrScannerBox } from '@/components/QrScannerBox';
-import { useInventory } from '@/lib/mockStore';
+import { useInventory } from '@/lib/mockstore';
 import { TransferItem } from '@/lib/types';
 
 export default function ReceiveTransferPage() {

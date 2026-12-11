@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
 import { Camera, Keyboard, ScanLine, StopCircle } from 'lucide-react';
-import { useInventory } from '@/lib/mockStore';
+import { useInventory } from '@/lib/mockstore';
 
 interface QrScannerBoxProps {
   onScan: (sku: string) => void;
@@ -69,8 +69,7 @@ export function QrScannerBox({
     };
   }, []);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitManualSku = () => {
     const clean = manualSku.trim().toUpperCase();
     if (!clean) return;
     onScan(clean);
@@ -114,24 +113,32 @@ export function QrScannerBox({
 
       {camError && <p className="text-xs text-amber-800 bg-amber-50 p-2.5 rounded-lg">{camError}</p>}
 
-      <form onSubmit={handleSubmit} className="flex gap-2">
+      <div className="flex gap-2">
         <div className="relative flex-1">
           <Keyboard className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={manualSku}
             onChange={(e) => setManualSku(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                e.stopPropagation();
+                submitManualSku();
+              }
+            }}
             placeholder={placeholder}
             className="w-full pl-9 pr-3 py-2 rounded-lg border border-stone-300 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#B69352]"
           />
         </div>
         <button
-          type="submit"
+          type="button"
+          onClick={submitManualSku}
           className="px-4 py-2 rounded-lg bg-[#1C1B1A] text-[#FAF7F2] text-sm font-medium hover:bg-stone-800"
         >
           Lookup / Add
         </button>
-      </form>
+      </div>
 
       <div className="flex flex-wrap items-center gap-1.5 pt-1">
         <span className="text-[11px] text-stone-500 mr-1">Test SKUs:</span>

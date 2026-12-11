@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { QrScannerBox } from '@/components/QrScannerBox';
-import { useInventory } from '@/lib/mockStore';
+import { useInventory } from '@/lib/mockstore';
 import { Variant } from '@/lib/types';
 
 export default function ScanLookupPage() {

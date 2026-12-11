@@ -1,5 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
+import { canRoleAccessPath, ROLE_META } from '@/lib/rbac';
+import { Role } from '@/lib/types';
 
 const PUBLIC_PATHS = ['/login', '/api/health'];
 
@@ -57,11 +59,21 @@ export async function proxy(request: NextRequest) {
     return NextResponse.redirect(loginUrl);
   }
 
-  if (user && pathname === '/login') {
-    const homeUrl = request.nextUrl.clone();
-    homeUrl.pathname = '/';
-    homeUrl.searchParams.delete('next');
-    return NextResponse.redirect(homeUrl);
+  if (user && !pathname.startsWith('/api/') && !isPublicPath(pathname)) {
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', user.id)
+      .maybeSingle();
+
+    const role = (profile?.role as Role) ?? 'STORE_STAFF';
+
+    if (!canRoleAccessPath(role, pathname)) {
+      const redirectUrl = request.nextUrl.clone();
+      redirectUrl.pathname = ROLE_META[role].defaultHome;
+      redirectUrl.search = '';
+      return NextResponse.redirect(redirectUrl);
+    }
   }
 
   return response;

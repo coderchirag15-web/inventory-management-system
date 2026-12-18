@@ -36,7 +36,30 @@ export default function OwnerLoginPage() {
       }
 
       const meRes = await fetch('/api/me', { cache: 'no-store' });
-      const meData = await meRes.json();
+      const rawText = await meRes.text();
+
+      let meData: {
+        error?: string;
+        profile?: { role?: string };
+      } = {};
+
+      if (rawText) {
+        try {
+          meData = JSON.parse(rawText);
+        } catch {
+          await supabase.auth.signOut();
+          setError(`Invalid server response from /api/me (HTTP ${meRes.status}).`);
+          setLoading(false);
+          return;
+        }
+      }
+
+      if (!meRes.ok) {
+        await supabase.auth.signOut();
+        setError(meData?.error || `Profile lookup failed (HTTP ${meRes.status}).`);
+        setLoading(false);
+        return;
+      }
 
       if (meData?.profile?.role !== 'OWNER_ADMIN') {
         await supabase.auth.signOut();
@@ -45,8 +68,7 @@ export default function OwnerLoginPage() {
         return;
       }
 
-      router.replace('/');
-      router.refresh();
+      window.location.assign('/');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in.');
       setLoading(false);

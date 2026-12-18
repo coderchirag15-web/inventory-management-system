@@ -44,6 +44,5 @@ export async function requireRole(allowedRoles: string[]) {
       response: NextResponse.json({ error: 'Forbidden for your role.' }, { status: 403 }),
     };
   }
-
   return { ok: true as const, userId: user.id, role };
 }

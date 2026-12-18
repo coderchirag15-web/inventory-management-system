@@ -10,6 +10,17 @@ interface QrScannerBoxProps {
   placeholder?: string;
 }
 
+export function extractSkuFromScan(rawScan: string): string {
+  const text = rawScan.trim();
+  const skuLine = text
+    .split(/\r?\n/)
+    .find((line) => line.trim().toUpperCase().startsWith('SKU:'));
+  if (skuLine) {
+    return skuLine.replace(/^SKU:\s*/i, '').trim().toUpperCase();
+  }
+  return text.toUpperCase();
+}
+
 export function QrScannerBox({
   onScan,
   placeholder = 'Scan or type SKU (e.g. AK-LEH-RED-M) and press Enter',
@@ -47,8 +58,9 @@ export function QrScannerBox({
           { facingMode: 'environment' },
           { fps: 10, qrbox: { width: 220, height: 220 } },
           (decodedText) => {
-            const clean = decodedText.trim().toUpperCase();
-            onScan(clean);
+            const cleanSku = extractSkuFromScan(decodedText);
+            if (!cleanSku) return;
+            onScan(cleanSku);
             void stopCamera();
           },
           () => {
@@ -69,10 +81,10 @@ export function QrScannerBox({
     };
   }, []);
 
-  const submitManualSku = () => {
-    const clean = manualSku.trim().toUpperCase();
-    if (!clean) return;
-    onScan(clean);
+  const triggerManualLookup = () => {
+    const cleanSku = extractSkuFromScan(manualSku);
+    if (!cleanSku) return;
+    onScan(cleanSku);
     setManualSku('');
   };
 
@@ -124,7 +136,7 @@ export function QrScannerBox({
               if (e.key === 'Enter') {
                 e.preventDefault();
                 e.stopPropagation();
-                submitManualSku();
+                triggerManualLookup();
               }
             }}
             placeholder={placeholder}
@@ -133,7 +145,7 @@ export function QrScannerBox({
         </div>
         <button
           type="button"
-          onClick={submitManualSku}
+          onClick={triggerManualLookup}
           className="px-4 py-2 rounded-lg bg-[#1C1B1A] text-[#FAF7F2] text-sm font-medium hover:bg-stone-800"
         >
           Lookup / Add
@@ -146,7 +158,7 @@ export function QrScannerBox({
           <button
             key={v.id}
             type="button"
-            onClick={() => onScan(v.sku)}
+            onClick={() => onScan(extractSkuFromScan(v.sku))}
             className="px-2 py-0.5 rounded bg-[#FAF7F2] border border-stone-200 font-mono text-[11px] text-stone-700 hover:border-[#B69352]"
           >
             {v.sku}

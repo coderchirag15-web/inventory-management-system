@@ -1,8 +1,21 @@
 import { NextResponse } from 'next/server';
 import { pool } from '@/lib/db';
 
+const CACHE_TTL_MS = 10_000;
+let cachedPayload: { data: Record<string, unknown>; expiresAt: number } | null = null;
+
 export async function GET() {
   try {
+    const now = Date.now();
+    if (cachedPayload && cachedPayload.expiresAt > now) {
+      return NextResponse.json(cachedPayload.data, {
+        headers: {
+          'Cache-Control': 'private, max-age=10, stale-while-revalidate=20',
+          'X-Bootstrap-Cache': 'hit',
+        },
+      });
+    }
+
     const [stores, variants, balances, transfers, movements, notifications] = await Promise.all([
       pool.query(`select id, name, city from stores order by name`),
       pool.query(
@@ -16,9 +29,30 @@ export async function GET() {
          from inventory`
       ),
       pool.query(
-        `select id, challan_no as "challanNo", from_store_id as "fromStoreId", to_store_id as "toStoreId",
-                status, carrier, dispatched_at as "dispatchedAt", received_at as "receivedAt"
-         from transfers order by dispatched_at desc limit 50`
+        `select
+           t.id,
+           t.challan_no as "challanNo",
+           t.from_store_id as "fromStoreId",
+           t.to_store_id as "toStoreId",
+           t.status,
+           t.carrier,
+           t.dispatched_at as "dispatchedAt",
+           t.received_at as "receivedAt",
+           coalesce(
+             json_agg(
+               json_build_object(
+                 'variantId', ti.variant_id,
+                 'sentQty', ti.sent_qty,
+                 'receivedQty', ti.received_qty
+               )
+             ) filter (where ti.variant_id is not null),
+             '[]'::json
+           ) as items
+         from transfers t
+         left join transfer_items ti on ti.transfer_id = t.id
+         group by t.id
+         order by t.dispatched_at desc
+         limit 50`
       ),
       pool.query(
         `select id, created_at as "createdAt", movement_type as type, store_id as "storeId",
@@ -33,13 +67,22 @@ export async function GET() {
       ),
     ]);
 
-    return NextResponse.json({
+    const payload = {
       stores: stores.rows,
       variants: variants.rows,
       balances: balances.rows,
       transfers: transfers.rows,
       movements: movements.rows,
       notifications: notifications.rows,
+    };
+
+    cachedPayload = { data: payload, expiresAt: now + CACHE_TTL_MS };
+
+    return NextResponse.json(payload, {
+      headers: {
+        'Cache-Control': 'private, max-age=10, stale-while-revalidate=20',
+        'X-Bootstrap-Cache': 'miss',
+      },
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to load database state.';

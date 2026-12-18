@@ -1,7 +1,6 @@
 'use client';
 
 import { useState } from 'react';
-import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { createBrowserClient } from '@supabase/ssr';
 import { Lock, Mail, ScanLine, Store } from 'lucide-react';
@@ -9,7 +8,6 @@ import { ROLE_META } from '@/lib/rbac';
 import { Role } from '@/lib/types';
 
 export default function StoreLoginPage() {
-  const router = useRouter();
   const [selectedRole, setSelectedRole] = useState<'STORE_MANAGER' | 'STORE_STAFF'>('STORE_MANAGER');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -39,12 +37,39 @@ export default function StoreLoginPage() {
       }
 
       const meRes = await fetch('/api/me', { cache: 'no-store' });
-      const meData = await meRes.json();
+      const rawText = await meRes.text();
+
+      let meData: {
+        error?: string;
+        profile?: {
+          role?: Role;
+          status?: 'PENDING' | 'APPROVED' | 'REJECTED';
+          requestedRole?: 'STORE_MANAGER' | 'STORE_STAFF';
+        };
+      } = {};
+
+      if (rawText) {
+        try {
+          meData = JSON.parse(rawText);
+        } catch {
+          await supabase.auth.signOut();
+          setError(`Invalid server response from /api/me (HTTP ${meRes.status}).`);
+          setLoading(false);
+          return;
+        }
+      }
+
+      if (!meRes.ok) {
+        await supabase.auth.signOut();
+        setError(meData?.error || `Profile lookup failed (HTTP ${meRes.status}).`);
+        setLoading(false);
+        return;
+      }
+
       const profile = meData?.profile;
 
       if (profile?.role === 'OWNER_ADMIN') {
-        router.replace('/');
-        router.refresh();
+        window.location.assign('/');
         return;
       }
 
@@ -66,7 +91,7 @@ export default function StoreLoginPage() {
         return;
       }
 
-      const actualRole = (profile?.role as Role) ?? 'STORE_STAFF';
+      const actualRole: Role = profile?.role ?? 'STORE_STAFF';
       if (actualRole !== selectedRole) {
         await supabase.auth.signOut();
         setError(
@@ -76,8 +101,7 @@ export default function StoreLoginPage() {
         return;
       }
 
-      router.replace(ROLE_META[actualRole].defaultHome);
-      router.refresh();
+      window.location.assign(ROLE_META[actualRole].defaultHome);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in.');
       setLoading(false);

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import {
   AppNotification,
   InventoryBalance,
@@ -11,6 +11,11 @@ import {
   TransferItem,
   Variant,
 } from './types';
+import {
+  deleteVariantPhoto,
+  loadAllVariantPhotos,
+  saveVariantPhoto,
+} from './photoStorage';
 
 export interface ImportVariantRow {
   sku: string;
@@ -68,15 +73,15 @@ const INITIAL_VARIANTS: Variant[] = [
 ];
 
 const INITIAL_BALANCES: InventoryBalance[] = [
-  { storeId: 'store-mum', variantId: 'var-1', availableQty: 14, inTransitQty: 0 },
-  { storeId: 'store-del', variantId: 'var-1', availableQty: 6, inTransitQty: 2 },
-  { storeId: 'store-vad', variantId: 'var-1', availableQty: 4, inTransitQty: 0 },
-  { storeId: 'store-mum', variantId: 'var-2', availableQty: 10, inTransitQty: 0 },
-  { storeId: 'store-del', variantId: 'var-2', availableQty: 3, inTransitQty: 0 },
-  { storeId: 'store-vad', variantId: 'var-2', availableQty: 5, inTransitQty: 0 },
-  { storeId: 'store-mum', variantId: 'var-3', availableQty: 18, inTransitQty: 0 },
-  { storeId: 'store-del', variantId: 'var-3', availableQty: 11, inTransitQty: 0 },
-  { storeId: 'store-vad', variantId: 'var-3', availableQty: 7, inTransitQty: 0 },
+  { storeId: 'store-mum', variantId: 'var-1', availableQty: 34, inTransitQty: 0 },
+  { storeId: 'store-del', variantId: 'var-1', availableQty: 26, inTransitQty: 2 },
+  { storeId: 'store-vad', variantId: 'var-1', availableQty: 24, inTransitQty: 0 },
+  { storeId: 'store-mum', variantId: 'var-2', availableQty: 30, inTransitQty: 0 },
+  { storeId: 'store-del', variantId: 'var-2', availableQty: 23, inTransitQty: 0 },
+  { storeId: 'store-vad', variantId: 'var-2', availableQty: 25, inTransitQty: 0 },
+  { storeId: 'store-mum', variantId: 'var-3', availableQty: 38, inTransitQty: 0 },
+  { storeId: 'store-del', variantId: 'var-3', availableQty: 31, inTransitQty: 0 },
+  { storeId: 'store-vad', variantId: 'var-3', availableQty: 27, inTransitQty: 0 },
 ];
 
 const INITIAL_TRANSFERS: TransferChallan[] = [
@@ -110,7 +115,7 @@ const INITIAL_MOVEMENTS: StockMovement[] = [
     type: 'OPENING_STOCK',
     storeId: 'store-mum',
     variantId: 'var-1',
-    deltaQty: 14,
+    deltaQty: 34,
     reference: 'CSV-BATCH-01',
     actorRole: 'OWNER_ADMIN',
   },
@@ -128,6 +133,12 @@ interface InventoryContextType {
   notifications: AppNotification[];
   movements: StockMovement[];
   refreshFromBackend: () => Promise<void>;
+  updateVariantAndStock: (
+    variantId: string,
+    updates: Partial<Variant>,
+    storeQuantities: Record<string, number>
+  ) => void;
+  deleteVariant: (variantId: string) => void;
   dispatchTransfer: (
     fromStoreId: string,
     toStoreId: string,
@@ -136,6 +147,7 @@ interface InventoryContextType {
   ) => TransferChallan;
   receiveTransfer: (transferId: string, verifiedItems: TransferItem[]) => void;
   importVariants: (rows: ImportVariantRow[]) => void;
+  addStockAllStores: (qtyPerStore?: number) => void;
   recordSaleOrReturn: (
     storeId: string,
     variantId: string,
@@ -148,6 +160,17 @@ interface InventoryContextType {
 
 const InventoryContext = createContext<InventoryContextType | null>(null);
 
+async function parseSafeJson(res: Response, endpointLabel: string) {
+  const raw = await res.text();
+  try {
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {
+      error: `${endpointLabel} returned HTML instead of JSON (HTTP ${res.status}). Check that the API route file exists.`,
+    };
+  }
+}
+
 export function InventoryProvider({ children }: { children: React.ReactNode }) {
   const [currentRole, setCurrentRole] = useState<Role>('OWNER_ADMIN');
   const [activeStoreId, setActiveStoreId] = useState<string>('store-mum');
@@ -158,28 +181,218 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
   const [notifications, setNotifications] = useState<AppNotification[]>(INITIAL_NOTIFICATIONS);
   const [movements, setMovements] = useState<StockMovement[]>(INITIAL_MOVEMENTS);
 
+  const photosCacheRef = useRef<Record<string, string>>({});
+
+  const applyPhotosToVariants = (list: Variant[]): Variant[] => {
+    const cache = photosCacheRef.current;
+    return list.map((v) => {
+      const photo =
+        cache[v.id] ??
+        cache[`sku:${v.sku}`] ??
+        cache[v.sku] ??
+        v.photoUrl;
+      return photo ? { ...v, photoUrl: photo } : v;
+    });
+  };
+
   const nowLabel = () =>
     new Date().toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
 
   const refreshFromBackend = async () => {
     try {
+      const photos = await loadAllVariantPhotos();
+      photosCacheRef.current = { ...photosCacheRef.current, ...photos };
+
       const res = await fetch('/api/bootstrap', { cache: 'no-store' });
-      if (!res.ok) return;
-      const data = await res.json();
+      if (!res.ok) {
+        setVariants((prev) => applyPhotosToVariants(prev));
+        return;
+      }
+      const data = await parseSafeJson(res, '/api/bootstrap');
       if (Array.isArray(data.stores) && data.stores.length > 0) setStores(data.stores);
-      if (Array.isArray(data.variants) && data.variants.length > 0) setVariants(data.variants);
+      if (Array.isArray(data.variants) && data.variants.length > 0) {
+        setVariants(applyPhotosToVariants(data.variants as Variant[]));
+      } else {
+        setVariants((prev) => applyPhotosToVariants(prev));
+      }
       if (Array.isArray(data.balances) && data.balances.length > 0) setBalances(data.balances);
-      if (Array.isArray(data.transfers)) setTransfers(data.transfers);
+      if (Array.isArray(data.transfers)) {
+        setTransfers(
+          data.transfers.map((t: TransferChallan) => ({
+            ...t,
+            items: Array.isArray(t.items) ? t.items : [],
+          }))
+        );
+      }
       if (Array.isArray(data.movements)) setMovements(data.movements);
       if (Array.isArray(data.notifications)) setNotifications(data.notifications);
     } catch {
-      // Keep current local state when backend DB is not yet connected
+      setVariants((prev) => applyPhotosToVariants(prev));
     }
   };
 
   useEffect(() => {
     void refreshFromBackend();
   }, []);
+
+  const updateVariantAndStock = (
+    variantId: string,
+    updates: Partial<Variant>,
+    storeQuantities: Record<string, number>
+  ) => {
+    const timestamp = nowLabel();
+    const targetVariant = variants.find((v) => v.id === variantId);
+    const skuKey = updates.sku ?? targetVariant?.sku;
+
+    if ('photoUrl' in updates) {
+      if (updates.photoUrl) {
+        photosCacheRef.current[variantId] = updates.photoUrl;
+        if (skuKey) photosCacheRef.current[`sku:${skuKey}`] = updates.photoUrl;
+        void saveVariantPhoto(variantId, updates.photoUrl);
+        if (skuKey) void saveVariantPhoto(`sku:${skuKey}`, updates.photoUrl);
+      } else {
+        delete photosCacheRef.current[variantId];
+        if (skuKey) delete photosCacheRef.current[`sku:${skuKey}`];
+        void deleteVariantPhoto(variantId);
+        if (skuKey) void deleteVariantPhoto(`sku:${skuKey}`);
+      }
+    }
+
+    setBalances((prev) => {
+      const next = [...prev];
+      const deltaMovements: StockMovement[] = [];
+
+      for (const [storeId, qty] of Object.entries(storeQuantities)) {
+        const cleanQty = Math.max(0, Math.floor(Number(qty) || 0));
+        const idx = next.findIndex(
+          (b) => b.storeId === storeId && b.variantId === variantId
+        );
+        const prevQty = idx >= 0 ? Number(next[idx].availableQty) || 0 : 0;
+        const diff = cleanQty - prevQty;
+
+        if (diff !== 0) {
+          deltaMovements.push({
+            id: `mov-edit-${Date.now()}-${storeId}-${variantId}`,
+            createdAt: timestamp,
+            type: 'ADJUSTMENT',
+            storeId,
+            variantId,
+            deltaQty: diff,
+            reference: 'CATALOG-EDIT',
+            actorRole: currentRole,
+          });
+        }
+
+        if (idx >= 0) {
+          next[idx] = { ...next[idx], availableQty: cleanQty };
+        } else {
+          next.push({
+            storeId,
+            variantId,
+            availableQty: cleanQty,
+            inTransitQty: 0,
+          });
+        }
+      }
+
+      if (deltaMovements.length > 0) {
+        setMovements((mPrev) => [...deltaMovements, ...mPrev]);
+      }
+
+      return next;
+    });
+
+    setVariants((prev) =>
+      applyPhotosToVariants(
+        prev.map((v) => (v.id === variantId ? { ...v, ...updates } : v))
+      )
+    );
+  };
+
+  const deleteVariant = (variantId: string) => {
+    const targetVariant = variants.find((v) => v.id === variantId);
+    delete photosCacheRef.current[variantId];
+    void deleteVariantPhoto(variantId);
+    if (targetVariant?.sku) {
+      delete photosCacheRef.current[`sku:${targetVariant.sku}`];
+      void deleteVariantPhoto(`sku:${targetVariant.sku}`);
+    }
+    setVariants((prev) => prev.filter((v) => v.id !== variantId));
+    setBalances((prev) => prev.filter((b) => b.variantId !== variantId));
+  };
+
+  const addStockAllStores = (qtyPerStore = 20) => {
+    if (qtyPerStore <= 0) return;
+    const timestamp = nowLabel();
+
+    const rowsToSync: ImportVariantRow[] = [];
+    const newMovements: StockMovement[] = [];
+
+    setBalances((prev) => {
+      const next = [...prev];
+      for (const store of stores) {
+        for (const variant of variants) {
+          rowsToSync.push({
+            sku: variant.sku,
+            styleName: variant.styleName,
+            category: variant.category,
+            color: variant.color,
+            size: variant.size,
+            mrp: variant.mrp,
+            hsnCode: variant.hsnCode,
+            gstPercent: variant.gstPercent,
+            storeId: store.id,
+            qty: qtyPerStore,
+          });
+
+          newMovements.push({
+            id: `mov-add20-${Date.now()}-${store.id}-${variant.id}`,
+            createdAt: timestamp,
+            type: 'ADJUSTMENT',
+            storeId: store.id,
+            variantId: variant.id,
+            deltaQty: qtyPerStore,
+            reference: `BULK-+${qtyPerStore}-ALL-STORES`,
+            actorRole: currentRole,
+          });
+
+          const idx = next.findIndex(
+            (b) => b.storeId === store.id && b.variantId === variant.id
+          );
+          if (idx >= 0) {
+            next[idx] = {
+              ...next[idx],
+              availableQty: next[idx].availableQty + qtyPerStore,
+            };
+          } else {
+            next.push({
+              storeId: store.id,
+              variantId: variant.id,
+              availableQty: qtyPerStore,
+              inTransitQty: 0,
+            });
+          }
+        }
+      }
+      return next;
+    });
+
+    if (newMovements.length > 0) {
+      setMovements((prev) => [...newMovements, ...prev]);
+    }
+
+    if (rowsToSync.length > 0) {
+      void fetch('/api/catalog/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rows: rowsToSync, actorRole: currentRole }),
+      })
+        .then((res) => {
+          if (res.ok) void refreshFromBackend();
+        })
+        .catch(() => {});
+    }
+  };
 
   const dispatchTransfer = (
     fromStoreId: string,
@@ -189,12 +402,13 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
   ): TransferChallan => {
     const nextNumber = 106 + transfers.length;
     const timestamp = nowLabel();
+
     const newChallan: TransferChallan = {
       id: `tr-${nextNumber}`,
       challanNo: `TR-${nextNumber}`,
       fromStoreId,
       toStoreId,
-      status: 'IN_TRANSIT',
+      status: 'PENDING_APPROVAL',
       carrier,
       dispatchedAt: timestamp,
       items: items.map((i) => ({
@@ -204,42 +418,17 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       })),
     };
 
-    setBalances((prev) =>
-      prev.map((bal) => {
-        const line = items.find((i) => i.variantId === bal.variantId);
-        if (!line) return bal;
-        if (bal.storeId === fromStoreId) {
-          return { ...bal, availableQty: Math.max(0, bal.availableQty - line.qty) };
-        }
-        if (bal.storeId === toStoreId) {
-          return { ...bal, inTransitQty: bal.inTransitQty + line.qty };
-        }
-        return bal;
-      })
-    );
-
-    setMovements((prev) => [
-      ...items.map((line, idx) => ({
-        id: `mov-out-${Date.now()}-${idx}`,
-        createdAt: timestamp,
-        type: 'TRANSFER_OUT' as const,
-        storeId: fromStoreId,
-        variantId: line.variantId,
-        deltaQty: -line.qty,
-        reference: `CHALLAN #${newChallan.challanNo}`,
-        actorRole: currentRole,
-      })),
-      ...prev,
-    ]);
-
     setTransfers((prev) => [newChallan, ...prev]);
 
-    const payloadItems = items
-      .map((line) => {
-        const sku = variants.find((v) => v.id === line.variantId)?.sku;
-        return sku ? { sku, qty: line.qty } : null;
-      })
-      .filter((x): x is { sku: string; qty: number } => x !== null);
+    const payloadItems = items.map((line) => {
+      const sku = variants.find((v) => v.id === line.variantId)?.sku;
+      return {
+        variantId: line.variantId,
+        sku,
+        sentQty: line.qty,
+        qty: line.qty,
+      };
+    });
 
     void fetch('/api/transfers/dispatch', {
       method: 'POST',
@@ -252,10 +441,20 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
         items: payloadItems,
       }),
     })
-      .then((res) => {
-        if (res.ok) void refreshFromBackend();
+      .then(async (res) => {
+        const data = await parseSafeJson(res, '/api/transfers/dispatch');
+        if (!res.ok) {
+          console.error('[dispatchTransfer] Server rejected challan creation:', res.status, data);
+          alert(data?.error || `Failed to save challan to database (HTTP ${res.status}).`);
+          void refreshFromBackend();
+          return;
+        }
+        window.dispatchEvent(new Event('notifications-updated'));
+        void refreshFromBackend();
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.error('[dispatchTransfer] Network error:', err);
+      });
 
     return newChallan;
   };
@@ -315,7 +514,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       (i) => i.receivedQty < i.sentQty || Boolean(i.discrepancyNote)
     );
 
-    const alert: AppNotification = {
+    const alertMsg: AppNotification = {
       id: `notif-${Date.now()}`,
       title: `Challan #${target.challanNo} Received at ${toStore?.name ?? 'Destination'}`,
       message: `+${totalReceived} units added to ${toStore?.name} from ${fromStore?.name}.${
@@ -327,7 +526,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       createdAt: 'Just now',
     };
 
-    setNotifications((prev) => [alert, ...prev]);
+    setNotifications((prev) => [alertMsg, ...prev]);
 
     void fetch(`/api/transfers/${encodeURIComponent(transferId)}/receive`, {
       method: 'POST',
@@ -338,7 +537,10 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       }),
     })
       .then((res) => {
-        if (res.ok) void refreshFromBackend();
+        if (res.ok) {
+          window.dispatchEvent(new Event('notifications-updated'));
+          void refreshFromBackend();
+        }
       })
       .catch(() => {});
   };
@@ -369,7 +571,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     });
 
     if (newVariantsToAdd.length > 0) {
-      setVariants((prev) => [...prev, ...newVariantsToAdd]);
+      setVariants((prev) => applyPhotosToVariants([...prev, ...newVariantsToAdd]));
     }
 
     setBalances((prev) => {
@@ -502,6 +704,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
   const markAllNotificationsRead = () => {
     setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
     void fetch('/api/notifications', { method: 'PATCH' }).catch(() => {});
+    window.dispatchEvent(new Event('notifications-updated'));
   };
 
   return (
@@ -518,9 +721,12 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
         notifications,
         movements,
         refreshFromBackend,
+        updateVariantAndStock,
+        deleteVariant,
         dispatchTransfer,
         receiveTransfer,
         importVariants,
+        addStockAllStores,
         recordSaleOrReturn,
         markAllNotificationsRead,
       }}

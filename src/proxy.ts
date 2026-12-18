@@ -1,21 +1,70 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
+import { createClient } from '@supabase/supabase-js';
 import { canRoleAccessPath, ROLE_META } from '@/lib/rbac';
 import { Role } from '@/lib/types';
 
-const PUBLIC_PATHS = ['/login', '/api/health'];
+const PUBLIC_PATHS = ['/login', '/signup', '/owner/login', '/api/health'];
+const FAST_API_PATHS = ['/api/me', '/api/notifications'];
+
+type CachedProfile = {
+  role: string;
+  status: string;
+  source: string;
+  expiresAt: number;
+};
+
+const PROFILE_CACHE_TTL_MS = 30_000;
+const profileCache = new Map<string, CachedProfile>();
+
+function normalizePath(pathname: string): string {
+  if (!pathname) return '/';
+  if (pathname.length > 1 && pathname.endsWith('/')) {
+    return pathname.slice(0, -1);
+  }
+  return pathname;
+}
 
 function isPublicPath(pathname: string): boolean {
+  const cleanPath = normalizePath(pathname);
   if (
-    pathname.startsWith('/_next') ||
-    pathname.startsWith('/favicon') ||
-    pathname.match(/\.(svg|png|jpg|jpeg|gif|webp|ico)$/)
+    cleanPath.startsWith('/_next') ||
+    cleanPath.startsWith('/favicon') ||
+    cleanPath.match(/\.(svg|png|jpg|jpeg|gif|webp|ico)$/)
   ) {
     return true;
   }
   return PUBLIC_PATHS.some(
-    (publicPath) => pathname === publicPath || pathname.startsWith(`${publicPath}/`)
+    (publicPath) => cleanPath === publicPath || cleanPath.startsWith(`${publicPath}/`)
   );
+}
+
+function redirectWithCookies(
+  request: NextRequest,
+  targetPathname: string,
+  cookiesToCopy: NextResponse,
+  decision: string,
+  profileSource: string,
+  profileErrMsg = '',
+  nextParam?: string
+): NextResponse {
+  const url = request.nextUrl.clone();
+  url.pathname = targetPathname;
+  url.search = '';
+  if (nextParam) {
+    url.searchParams.set('next', nextParam);
+  }
+
+  const redirectResponse = NextResponse.redirect(url);
+  for (const cookie of cookiesToCopy.cookies.getAll()) {
+    redirectResponse.cookies.set(cookie);
+  }
+  redirectResponse.headers.set('x-proxy-decision', decision);
+  redirectResponse.headers.set('x-proxy-profile', profileSource);
+  if (profileErrMsg) {
+    redirectResponse.headers.set('x-proxy-profile-err', profileErrMsg.slice(0, 120));
+  }
+  return redirectResponse;
 }
 
 export async function proxy(request: NextRequest) {
@@ -25,6 +74,14 @@ export async function proxy(request: NextRequest) {
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
   if (!url || !anonKey || !url.startsWith('http')) {
+    response.headers.set('x-proxy-decision', 'no-supabase-env');
+    return response;
+  }
+
+  const pathname = normalizePath(request.nextUrl.pathname);
+
+  if (isPublicPath(pathname) || FAST_API_PATHS.includes(pathname)) {
+    response.headers.set('x-proxy-decision', 'fast-bypass');
     return response;
   }
 
@@ -47,35 +104,108 @@ export async function proxy(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  const { pathname } = request.nextUrl;
-
-  if (!user && !isPublicPath(pathname)) {
+  if (!user) {
     if (pathname.startsWith('/api/')) {
       return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
     }
-    const loginUrl = request.nextUrl.clone();
-    loginUrl.pathname = '/login';
-    loginUrl.searchParams.set('next', pathname);
-    return NextResponse.redirect(loginUrl);
+    return redirectWithCookies(request, '/login', response, 'unauthenticated', 'none', '', pathname);
   }
 
-  if (user && !pathname.startsWith('/api/') && !isPublicPath(pathname)) {
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('id', user.id)
-      .maybeSingle();
+  if (!pathname.startsWith('/api/')) {
+    const now = Date.now();
+    const cached = profileCache.get(user.id);
 
-    const role = (profile?.role as Role) ?? 'STORE_STAFF';
+    let roleRaw: string | undefined = cached?.role;
+    let statusRaw: string | undefined = cached?.status;
+    let profileSource = cached?.source ?? 'cache';
+    let profileErrMsg = '';
+
+    if (!cached || cached.expiresAt <= now) {
+      const serviceRoleKey =
+        process.env.SUPABASE_SERVICE_ROLE_KEY ??
+        process.env.SUPABASE_SERVICE_KEY;
+
+      const reader = serviceRoleKey
+        ? createClient(url, serviceRoleKey, {
+            auth: { persistSession: false, autoRefreshToken: false },
+          })
+        : supabase;
+
+      const { data: profile, error: profileError } = await reader
+        .from('profiles')
+        .select('role, status')
+        .eq('id', user.id)
+        .maybeSingle();
+
+      if (profileError) {
+        profileSource = 'err';
+        profileErrMsg = profileError.code || profileError.message || 'query-error';
+      } else if (profile?.role) {
+        profileSource = serviceRoleKey ? 'service-db' : 'ssr-db';
+      } else {
+        profileSource = 'meta-fallback';
+      }
+
+      roleRaw =
+        (profile?.role as string | undefined) ??
+        (user.app_metadata?.role as string | undefined) ??
+        (user.user_metadata?.role as string | undefined) ??
+        'STORE_STAFF';
+
+      statusRaw = String(
+        profile?.status ??
+          (user.user_metadata?.status as string | undefined) ??
+          'APPROVED'
+      );
+
+      if (!profileError && profile?.role) {
+        profileCache.set(user.id, {
+          role: roleRaw,
+          status: statusRaw,
+          source: profileSource,
+          expiresAt: now + PROFILE_CACHE_TTL_MS,
+        });
+      }
+    }
+
+    const normalizedRole = String(roleRaw ?? 'STORE_STAFF').trim().toUpperCase();
+    const role = normalizedRole as Role;
+    const status = String(statusRaw ?? 'APPROVED').trim().toUpperCase();
+
+    if (normalizedRole !== 'OWNER_ADMIN' && status !== 'APPROVED') {
+      return redirectWithCookies(request, '/login', response, 'not-approved', profileSource, profileErrMsg);
+    }
+
+    const isTransfersPath =
+      pathname === '/transfers' || pathname.startsWith('/transfers/');
+    if (
+      isTransfersPath &&
+      (normalizedRole === 'STORE_MANAGER' || normalizedRole === 'OWNER_ADMIN')
+    ) {
+      response.headers.set('x-proxy-decision', 'allow-transfers');
+      response.headers.set('x-proxy-profile', profileSource);
+      if (profileErrMsg) {
+        response.headers.set('x-proxy-profile-err', profileErrMsg.slice(0, 120));
+      }
+      return response;
+    }
 
     if (!canRoleAccessPath(role, pathname)) {
-      const redirectUrl = request.nextUrl.clone();
-      redirectUrl.pathname = ROLE_META[role].defaultHome;
-      redirectUrl.search = '';
-      return NextResponse.redirect(redirectUrl);
+      const fallbackHome = ROLE_META[role]?.defaultHome ?? '/scan';
+      return redirectWithCookies(
+        request,
+        fallbackHome,
+        response,
+        `denied:${normalizedRole}:${pathname}`,
+        profileSource,
+        profileErrMsg
+      );
     }
+
+    response.headers.set('x-proxy-profile', profileSource);
   }
 
+  response.headers.set('x-proxy-decision', 'allow');
   return response;
 }
 

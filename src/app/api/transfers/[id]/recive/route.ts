@@ -1,110 +1,172 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { pool } from '@/lib/db';
+import { emitDualStoreTransferNotifications } from '@/lib/transferNotifications';
 
-interface ReceiveItemInput {
-  variantId: string;
-  receivedQty: number;
-  discrepancyNote?: string;
+interface IncomingItem {
+  variantId?: string;
+  variant_id?: string;
+  sku?: string;
+  sentQty?: number;
+  sent_qty?: number;
+  receivedQty?: number;
+  received_qty?: number;
+  qty?: number;
 }
 
 export async function POST(
-  req: Request,
+  req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
+  const transferId = decodeURIComponent(id ?? '').trim();
+
+  if (!transferId || transferId === '[id]') {
+    return NextResponse.json({ error: 'Invalid transfer id.' }, { status: 400 });
+  }
+
+  const body = (await req.json().catch(() => ({}))) as {
+    items?: IncomingItem[];
+    actorRole?: string;
+  };
+
   const client = await pool.connect();
-
   try {
-    const body = (await req.json()) as { items: ReceiveItemInput[]; actorRole?: string };
-    await client.query('BEGIN');
+    await client.query('begin');
 
-    const trRes = await client.query(
-      `select t.id, t.challan_no, t.to_store_id, t.status, s.name as to_store_name
-       from transfers t
-       join stores s on s.id = t.to_store_id
-       where t.id = $1
-       for update`,
-      [id]
+    const trRes = await client.query<{
+      id: string;
+      challanNo: string;
+      fromStoreId: string;
+      toStoreId: string;
+      status: string;
+    }>(
+      `select id::text as id,
+              challan_no as "challanNo",
+              from_store_id::text as "fromStoreId",
+              to_store_id::text as "toStoreId",
+              status
+       from transfers
+       where id::text = $1 or challan_no = $1
+       limit 1`,
+      [transferId]
     );
 
     if (trRes.rowCount === 0) {
-      throw new Error('Transfer challan not found.');
-    }
-    const challan = trRes.rows[0];
-    if (challan.status === 'RECEIVED') {
-      throw new Error('This challan has already been received.');
+      await client.query('rollback');
+      return NextResponse.json({ error: 'Transfer challan not found.' }, { status: 404 });
     }
 
-    let totalReceived = 0;
-    let hasDiscrepancy = false;
+    const tr = trRes.rows[0];
+    const status = (tr.status || '').trim().toUpperCase();
 
-    for (const input of body.items ?? []) {
-      const tiRes = await client.query(
-        `select sent_qty from transfer_items where transfer_id = $1 and variant_id = $2`,
-        [id, input.variantId]
-      );
-      if (tiRes.rowCount === 0) continue;
-
-      const sentQty: number = tiRes.rows[0].sent_qty;
-      const receivedQty = Math.max(0, Math.min(sentQty, Math.floor(Number(input.receivedQty))));
-      if (receivedQty < sentQty || Boolean(input.discrepancyNote?.trim())) {
-        hasDiscrepancy = true;
-      }
-      totalReceived += receivedQty;
-
-      await client.query(
-        `update transfer_items
-         set received_qty = $1, discrepancy_note = $2
-         where transfer_id = $3 and variant_id = $4`,
-        [receivedQty, input.discrepancyNote?.trim() || null, id, input.variantId]
-      );
-
-      await client.query(
-        `update inventory
-         set in_transit_qty = greatest(0, in_transit_qty - $1),
-             available_qty = available_qty + $2,
-             updated_at = now()
-         where store_id = $3 and variant_id = $4`,
-        [sentQty, receivedQty, challan.to_store_id, input.variantId]
-      );
-
-      if (receivedQty > 0) {
-        await client.query(
-          `insert into stock_movements (movement_type, store_id, variant_id, delta_qty, reference_code, actor_role)
-           values ('TRANSFER_IN', $1, $2, $3, $4, $5)`,
-          [
-            challan.to_store_id,
-            input.variantId,
-            receivedQty,
-            `CHALLAN #${challan.challan_no}`,
-            body.actorRole ?? 'STORE_MANAGER',
-          ]
-        );
-      }
+    if (status === 'RECEIVED' || status === 'RECEIVED_AT_DEST') {
+      await client.query('commit');
+      return NextResponse.json({ ok: true, alreadyReceived: true, transfer: tr });
     }
 
-    await client.query(
-      `update transfers set status = 'RECEIVED', received_at = now() where id = $1`,
-      [id]
+    if (status === 'REJECTED') {
+      await client.query('rollback');
+      return NextResponse.json(
+        { error: 'Cannot receive a rejected challan.' },
+        { status: 400 }
+      );
+    }
+
+    let items = Array.isArray(body.items) ? body.items : [];
+
+    if (items.length === 0) {
+      const dbItems = await client.query<IncomingItem>(
+        `select variant_id::text as "variantId",
+                coalesce(sent_qty, received_qty, 1) as "receivedQty",
+                coalesce(sent_qty, 1) as "sentQty"
+         from transfer_items
+         where transfer_id::text = $1`,
+        [tr.id]
+      );
+      items = dbItems.rows;
+    }
+
+    const colsRes = await client.query<{ column_name: string }>(
+      `select column_name
+       from information_schema.columns
+       where table_schema = 'public'
+         and table_name = 'transfers'`
+    );
+    const cols = new Set(colsRes.rows.map((r) => r.column_name));
+
+    const sets = [`status = 'RECEIVED'`];
+    if (cols.has('received_at')) {
+      sets.push('received_at = coalesce(received_at, now())');
+    }
+
+    const updated = await client.query(
+      `update transfers
+       set ${sets.join(', ')}
+       where id::text = $1
+       returning id::text as id, challan_no as "challanNo", status`,
+      [tr.id]
     );
 
-    const alertTitle = `Challan #${challan.challan_no} Received at ${challan.to_store_name}`;
-    const alertMessage = `+${totalReceived} units added to ${challan.to_store_name}.${
-      hasDiscrepancy ? ' Discrepancy flagged—please review.' : ''
-    }`;
+    for (const item of items) {
+      const rawVariantId = String(item.variantId ?? item.variant_id ?? '').trim();
+      const rawSku = String(item.sku ?? '').trim().toUpperCase();
+      const recvQty = Math.max(
+        0,
+        Math.floor(
+          Number(item.receivedQty ?? item.received_qty ?? item.qty ?? item.sentQty ?? 0) || 0
+        )
+      );
+      if (recvQty <= 0) continue;
 
-    await client.query(
-      `insert into notifications (title, message, transfer_id, recipient_role)
-       values ($1, $2, $3, 'OWNER_ADMIN')`,
-      [alertTitle, alertMessage, id]
-    );
+      await client.query('savepoint sp_inv');
+      try {
+        let resolvedVariantId = rawVariantId;
+        if (!resolvedVariantId && rawSku) {
+          const vRes = await client.query<{ id: string }>(
+            `select id::text as id from variants where upper(sku) = $1 limit 1`,
+            [rawSku]
+          );
+          resolvedVariantId = vRes.rows[0]?.id ?? '';
+        }
 
-    await client.query('COMMIT');
-    return NextResponse.json({ ok: true, challanNo: challan.challan_no, totalReceived, hasDiscrepancy });
+        if (resolvedVariantId) {
+          const invRes = await client.query(
+            `update inventory
+             set available_qty = coalesce(available_qty, 0) + $3,
+                 in_transit_qty = greatest(0, coalesce(in_transit_qty, 0) - $3)
+             where store_id::text = $1 and variant_id::text = $2`,
+            [tr.toStoreId, resolvedVariantId, recvQty]
+          );
+          if (invRes.rowCount === 0) {
+            await client.query(
+              `insert into inventory (store_id, variant_id, available_qty, in_transit_qty)
+               values ($1, $2, $3, 0)
+               on conflict do nothing`,
+              [tr.toStoreId, resolvedVariantId, recvQty]
+            );
+          }
+        }
+        await client.query('release savepoint sp_inv');
+      } catch {
+        await client.query('rollback to savepoint sp_inv');
+      }
+    }
+
+    await emitDualStoreTransferNotifications(client, {
+      event: 'RECEIVED',
+      transferId: tr.id,
+      challanNo: tr.challanNo,
+      fromStoreId: tr.fromStoreId,
+      toStoreId: tr.toStoreId,
+      actorStoreId: tr.toStoreId,
+    });
+
+    await client.query('commit');
+    return NextResponse.json({ ok: true, transfer: updated.rows[0] });
   } catch (err) {
-    await client.query('ROLLBACK');
+    await client.query('rollback').catch(() => {});
     const message = err instanceof Error ? err.message : 'Failed to confirm receipt.';
-    return NextResponse.json({ error: message }, { status: 400 });
+    return NextResponse.json({ error: message }, { status: 500 });
   } finally {
     client.release();
   }

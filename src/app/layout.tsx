@@ -2,7 +2,8 @@ import { Suspense } from 'react';
 import type { Metadata } from 'next';
 import './globals.css';
 import { Sidebar } from '@/components/Sidebar';
-import { InventoryProvider } from '@/lib/mockstore';
+import { InventoryProvider } from '@/lib/mockStore';
+import { TransferToastHost } from '@/components/TransferToastHost';
 
 export const metadata: Metadata = {
   title: 'Amrin Khan • Retail Inventory',
@@ -28,6 +29,7 @@ export default function RootLayout({
               </Suspense>
             </main>
           </div>
+          <TransferToastHost />
         </InventoryProvider>
       </body>
     </html>

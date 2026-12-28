@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { pool } from '@/lib/db';
+import { requireRole } from '@/lib/apiAuth';
 
 interface SalePayload {
   storeId: string;
@@ -11,6 +12,9 @@ interface SalePayload {
 }
 
 export async function POST(req: Request) {
+  const auth = await requireRole(['OWNER_ADMIN', 'STORE_MANAGER', 'STORE_STAFF']);
+  if (!auth.ok) return auth.response;
+
   const client = await pool.connect();
   try {
     const body = (await req.json()) as SalePayload;
@@ -51,12 +55,14 @@ export async function POST(req: Request) {
     }
 
     const delta = body.type === 'SALE' ? -qty : qty;
-    const ref = (body.reference || '').trim() || (body.type === 'SALE' ? 'POS-COUNTER' : 'CUSTOMER-RETURN');
+    const ref =
+      (body.reference || '').trim() ||
+      (body.type === 'SALE' ? 'POS-COUNTER' : 'CUSTOMER-RETURN');
 
     await client.query(
       `insert into stock_movements (movement_type, store_id, variant_id, delta_qty, reference_code, actor_role)
        values ($1, $2, $3, $4, $5, $6)`,
-      [body.type, body.storeId, variantId, delta, ref, body.actorRole ?? 'STORE_STAFF']
+      [body.type, body.storeId, variantId, delta, ref, body.actorRole ?? auth.role]
     );
 
     await client.query('COMMIT');

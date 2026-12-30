@@ -40,8 +40,10 @@ function normalizeStatus(raw?: string): string {
 function normalizeStoreId(raw?: string): string {
   const s = (raw || '').trim().toLowerCase();
   if (!s) return '';
-  if (s === 'store-mum' || s === 'mumbai' || s === 'mumbai studio') return 'store-mum';
-  if (s === 'store-del' || s === 'delhi' || s === 'delhi studio' || s === 'new delhi') {
+  if (s === 'store-mum' || s === 'mumbai' || s === 'mumbai studio' || s === 'hyderabad' || s === 'hyderabad store') {
+    return 'store-mum';
+  }
+  if (s === 'store-del' || s === 'delhi' || s === 'delhi studio' || s === 'new delhi' || s === 'vadodara store') {
     return 'store-del';
   }
   if (s === 'store-vad' || s === 'vadodara' || s === 'vadodara boutique' || s === 'baroda') {
@@ -254,26 +256,26 @@ export default function TransfersPage() {
   }, [loadSharedPhotos]);
 
   useEffect(() => {
-    if (stores.length >= 2) {
-      setFromStoreId((prev) =>
-        stores.some((s) => s.id === prev) ? prev : stores[0].id
-      );
-      setToStoreId((prev) => {
-        if (stores.some((s) => s.id === prev) && prev !== fromStoreId) return prev;
-        return stores.find((s) => s.id !== fromStoreId)?.id ?? stores[1].id;
+    if (stores.length < 2) return;
+    setFromStoreId((prevFrom) => {
+      const resolvedFrom = stores.some((s) => s.id === prevFrom) ? prevFrom : stores[0].id;
+      setToStoreId((prevTo) => {
+        if (stores.some((s) => s.id === prevTo) && prevTo !== resolvedFrom) return prevTo;
+        return stores.find((s) => s.id !== resolvedFrom)?.id ?? stores[1].id;
       });
-    }
-  }, [stores, fromStoreId]);
+      return resolvedFrom;
+    });
+  }, [stores]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch('/api/me', {
-      cache: 'no-store',
-      credentials: 'include',
-      signal: controller.signal,
-    })
-      .then((res) => res.text())
-      .then((raw) => {
+  const syncSession = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const res = await fetch('/api/me', {
+          cache: 'no-store',
+          credentials: 'include',
+          signal,
+        });
+        const raw = await res.text();
         if (!raw) return;
         const data = JSON.parse(raw);
         if (data?.profile?.role) {
@@ -283,10 +285,32 @@ export default function TransfersPage() {
         if (data?.profile?.storeId) {
           setActiveStoreId(normalizeStoreId(data.profile.storeId));
         }
-      })
-      .catch(() => {});
-    return () => controller.abort();
-  }, [setCurrentRole, setActiveStoreId]);
+      } catch {
+        // Ignore abort or transient network errors
+      }
+    },
+    [setCurrentRole, setActiveStoreId]
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void syncSession(controller.signal);
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void syncSession();
+      }
+    };
+
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    return () => {
+      controller.abort();
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [syncSession]);
 
   const isOwner = role === 'OWNER_ADMIN';
 
@@ -310,10 +334,44 @@ export default function TransfersPage() {
     return map;
   }, [stores]);
 
+  const previewVariant = useMemo(() => {
+    const needle = skuInput.trim().toLowerCase();
+    const cleanedSku = skuInput.trim().toUpperCase();
+    if (!cleanedSku) return null;
+    return (
+      variantBySku.get(cleanedSku) ??
+      variants.find((v) => v.styleName.trim().toLowerCase().includes(needle)) ??
+      null
+    );
+  }, [skuInput, variants, variantBySku]);
+
+  const previewPhoto = useMemo(() => {
+    if (!previewVariant) return undefined;
+    const key = previewVariant.sku.trim().toUpperCase();
+    return photoMap[key] || previewVariant.photoUrl;
+  }, [previewVariant, photoMap]);
+
+  const storeStockSummary = useMemo(() => {
+    if (!previewVariant) return [];
+    return stores.map((s) => {
+      const bal = balances.find(
+        (b) =>
+          normalizeStoreId(b.storeId) === normalizeStoreId(s.id) &&
+          b.variantId === previewVariant.id
+      );
+      return {
+        storeId: s.id,
+        storeName: s.name,
+        qty: Math.max(0, Number(bal?.availableQty) || 0),
+      };
+    });
+  }, [previewVariant, stores, balances]);
+
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
     try {
       await Promise.all([refreshFromBackend(), loadSharedPhotos()]);
+      window.dispatchEvent(new Event('notifications-updated'));
     } finally {
       setIsRefreshing(false);
     }
@@ -368,26 +426,17 @@ export default function TransfersPage() {
         notes: notesInput.trim() || undefined,
         items: [{ variantId: matchedVariant.id, qty }],
       };
-      const created =
-        typeof createTransfer === 'function'
-          ? await createTransfer(payload)
-          : await dispatchTransfer(fromStoreId, toStoreId, payload.notes || 'Courier', payload.items);
-
-      const fromName = storeNameById.get(normalizeStoreId(fromStoreId)) ?? fromStoreId;
-      const toName = storeNameById.get(normalizeStoreId(toStoreId)) ?? toStoreId;
-      const challanNo = created?.challanNo || 'NEW';
-
-      notifyTransferToast({
-        challanNo,
-        stage: 'Created',
-        storeBadge: fromName,
-        message: `Challan ${challanNo}: ${qty} × ${matchedVariant.sku} (${matchedVariant.styleName}) created at ${fromName} (${fromName} to ${toName}).`,
-      });
+      if (typeof createTransfer === 'function') {
+        await createTransfer(payload);
+      } else {
+        await dispatchTransfer(fromStoreId, toStoreId, payload.notes || 'Courier', payload.items);
+      }
 
       setSkuInput('');
       setQtyInput('1');
       setNotesInput('');
       await Promise.all([refreshFromBackend(), loadSharedPhotos()]);
+      window.dispatchEvent(new Event('notifications-updated'));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create challan.');
     } finally {
@@ -401,6 +450,7 @@ export default function TransfersPage() {
     try {
       await approveTransfer(challan.id);
       await refreshFromBackend();
+      window.dispatchEvent(new Event('notifications-updated'));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Approval failed.');
     } finally {
@@ -422,6 +472,7 @@ export default function TransfersPage() {
         if (!res.ok) throw new Error('Reject failed.');
       }
       await refreshFromBackend();
+      window.dispatchEvent(new Event('notifications-updated'));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to reject challan.');
     } finally {
@@ -435,6 +486,7 @@ export default function TransfersPage() {
     try {
       await dispatchTransfer(challan.id);
       await refreshFromBackend();
+      window.dispatchEvent(new Event('notifications-updated'));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Dispatch failed.');
     } finally {
@@ -501,6 +553,7 @@ export default function TransfersPage() {
         return next;
       });
       await refreshFromBackend();
+      window.dispatchEvent(new Event('notifications-updated'));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to confirm receipt.');
     } finally {
@@ -514,6 +567,7 @@ export default function TransfersPage() {
     try {
       await deleteTransfer(challan.id);
       await refreshFromBackend();
+      window.dispatchEvent(new Event('notifications-updated'));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to delete challan.');
     } finally {
@@ -596,74 +650,99 @@ export default function TransfersPage() {
         </button>
       </div>
 
-      <form
-        onSubmit={(e) => void handleCreateChallan(e)}
-        className="bg-white border border-stone-200 rounded-xl p-3.5 flex flex-wrap items-center gap-2.5"
-      >
-        <input
-          type="text"
-          list="catalog-sku-options"
-          value={skuInput}
-          onChange={(e) => setSkuInput(e.target.value)}
-          placeholder="SKU (e.g. AK-GAL-01)"
-          className="w-44 px-3 py-2 rounded-lg border border-stone-300 text-xs text-stone-900 focus:outline-none focus:border-stone-500"
-        />
-        <datalist id="catalog-sku-options">
-          {variants.map((v) => (
-            <option key={v.id} value={v.sku}>
-              {v.styleName}
-            </option>
-          ))}
-        </datalist>
-
-        <select
-          value={fromStoreId}
-          onChange={(e) => setFromStoreId(e.target.value)}
-          className="w-44 px-2.5 py-2 rounded-lg border border-stone-300 bg-white text-xs text-stone-900"
+      <div className="bg-white border border-stone-200 rounded-xl p-3.5 space-y-3">
+        <form
+          onSubmit={(e) => void handleCreateChallan(e)}
+          className="flex flex-wrap items-center gap-2.5"
         >
-          {stores.map((s) => (
-            <option key={s.id} value={s.id}>
-              From: {s.name}
-            </option>
-          ))}
-        </select>
+          <input
+            type="text"
+            list="catalog-sku-options"
+            value={skuInput}
+            onChange={(e) => setSkuInput(e.target.value)}
+            placeholder="SKU (e.g. CER05)"
+            className="w-44 px-3 py-2 rounded-lg border border-stone-900 text-xs font-mono uppercase text-stone-900 focus:outline-none"
+          />
+          <datalist id="catalog-sku-options">
+            {variants.map((v) => (
+              <option key={v.id} value={v.sku}>
+                {v.styleName}
+              </option>
+            ))}
+          </datalist>
 
-        <select
-          value={toStoreId}
-          onChange={(e) => setToStoreId(e.target.value)}
-          className="w-44 px-2.5 py-2 rounded-lg border border-stone-300 bg-white text-xs text-stone-900"
-        >
-          {stores.map((s) => (
-            <option key={s.id} value={s.id}>
-              To: {s.name}
-            </option>
-          ))}
-        </select>
+          <select
+            value={fromStoreId}
+            onChange={(e) => setFromStoreId(e.target.value)}
+            className="w-48 px-2.5 py-2 rounded-lg border border-stone-300 bg-white text-xs text-stone-900"
+          >
+            {stores.map((s) => (
+              <option key={s.id} value={s.id}>
+                From: {s.name}
+              </option>
+            ))}
+          </select>
 
-        <input
-          type="number"
-          min={1}
-          value={qtyInput}
-          onChange={(e) => setQtyInput(e.target.value)}
-          className="w-24 px-3 py-2 rounded-lg border border-stone-300 text-xs text-stone-900 font-mono"
-        />
+          <select
+            value={toStoreId}
+            onChange={(e) => setToStoreId(e.target.value)}
+            className="w-48 px-2.5 py-2 rounded-lg border border-stone-300 bg-white text-xs text-stone-900"
+          >
+            {stores.map((s) => (
+              <option key={s.id} value={s.id}>
+                To: {s.name}
+              </option>
+            ))}
+          </select>
 
-        <input
-          type="text"
-          value={notesInput}
-          onChange={(e) => setNotesInput(e.target.value)}
-          placeholder="Challan notes (optional)"
-          className="flex-1 min-w-[160px] px-3 py-2 rounded-lg border border-stone-300 text-xs text-stone-900"
-        />
+          <input
+            type="number"
+            min={1}
+            value={qtyInput}
+            onChange={(e) => setQtyInput(e.target.value)}
+            className="w-24 px-3 py-2 rounded-lg border border-stone-300 text-xs text-stone-900 font-mono"
+          />
 
-        <button
-          type="submit"
-          disabled={busyId === 'create'}
-          className="px-4 py-2 rounded-lg bg-[#1C1B1A] text-white text-xs font-semibold hover:bg-stone-800 disabled:opacity-60"
-        >
-          {busyId === 'create' ? 'Creating...' : 'Create Challan'}
-        </button>
-      </form>
+          <input
+            type="text"
+            value={notesInput}
+            onChange={(e) => setNotesInput(e.target.value)}
+            placeholder="Challan notes (optional)"
+            className="flex-1 min-w-[160px] px-3 py-2 rounded-lg border border-stone-300 text-xs text-stone-900"
+          />
+
+          <button
+            type="submit"
+            disabled={busyId === 'create'}
+            className="px-4 py-2 rounded-lg bg-[#1C1B1A] text-white text-xs font-semibold hover:bg-stone-800 disabled:opacity-60"
+          >
+            {busyId === 'create' ? 'Creating...' : 'Create Challan'}
+          </button>
+        </form>
+
+        {previewVariant && (
+          <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+            {previewPhoto ? (
+              <img
+                src={previewPhoto}
+                alt={previewVariant.sku}
+                className="w-7 h-7 rounded object-cover border border-stone-200 shrink-0"
+              />
+            ) : null}
+            <span className="text-stone-600 font-medium">
+              Stock Availability ({previewVariant.sku}):
+            </span>
+            {storeStockSummary.map((item) => (
+              <span
+                key={item.storeId}
+                className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-medium"
+              >
+                {item.storeName}: {item.qty}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
 
       {errorMsg && (
         <p className="text-xs font-semibold text-red-700">{errorMsg}</p>
@@ -712,9 +791,9 @@ export default function TransfersPage() {
                   const toName = storeNameById.get(toKey) ?? tr.toStoreId;
 
                   const activeKey = normalizeStoreId(activeStoreId);
-                  const isDestination = Boolean(activeKey) && activeKey === toKey;
-                  const isSource = Boolean(activeKey) && activeKey === fromKey;
-                  const canDelete = isOwner && isSource && status !== 'RECEIVED';
+                  const isDestination = isOwner || (Boolean(activeKey) && activeKey === toKey);
+                  const isSource = isOwner || (Boolean(activeKey) && activeKey === fromKey);
+                  const canDelete = isOwner && status !== 'RECEIVED';
 
                   const canApproveReject = status === 'PENDING_APPROVAL' && isDestination;
                   const canDispatch = status === 'APPROVED' && isSource;
@@ -969,11 +1048,14 @@ export default function TransfersPage() {
               ))}
             </div>
 
-            {activeChallan.notes && (
-              <p className="text-xs text-stone-600 bg-stone-50 p-3 rounded-lg">
-                {activeChallan.notes}
-              </p>
-            )}
+            {(() => {
+              const challanNotes = (activeChallan as TransferChallan & { notes?: string }).notes;
+              return challanNotes ? (
+                <p className="text-xs text-stone-600 bg-stone-50 p-3 rounded-lg">
+                  {challanNotes}
+                </p>
+              ) : null;
+            })()}
 
             <div className="flex justify-end gap-2 pt-2 border-t border-stone-100">
               {normalizeStatus(activeChallan.status) === 'RECEIVED' && (

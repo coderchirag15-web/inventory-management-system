@@ -31,8 +31,8 @@ export interface ImportVariantRow {
 }
 
 const INITIAL_STORES: Store[] = [
-  { id: 'store-mum', name: 'Mumbai Studio', city: 'Mumbai' },
-  { id: 'store-del', name: 'Delhi Studio', city: 'New Delhi' },
+  { id: 'store-mum', name: 'Hyderabad Store', city: 'Hyderabad' },
+  { id: 'store-del', name: 'Vadodara Store', city: 'Vadodara' },
   { id: 'store-vad', name: 'Vadodara Boutique', city: 'Vadodara' },
 ];
 
@@ -101,7 +101,7 @@ const INITIAL_NOTIFICATIONS: AppNotification[] = [
   {
     id: 'notif-1',
     title: 'Parcel #TR-104 Received',
-    message: 'Delhi Studio verified 5 units from Mumbai Studio. Stock updated automatically.',
+    message: 'Vadodara Store verified 5 units from Hyderabad Store. Stock updated automatically.',
     recipientRole: 'OWNER_ADMIN',
     isRead: false,
     createdAt: '2 hours ago',
@@ -234,8 +234,6 @@ async function postTransferAction(
 ) {
   const encodedId = encodeURIComponent(String(transferId ?? '').trim());
 
-  // Prefer the unified /stage handler so every lifecycle action updates status
-  // and emits dual-store + Owner notifications consistently
   const stageRes = await fetch(`/api/transfers/${encodedId}/stage`, {
     method: 'POST',
     credentials: 'include',
@@ -247,7 +245,6 @@ async function postTransferAction(
     return stageData;
   }
 
-  // Fallback to dedicated action route if /stage isn't available
   const primaryUrl = `/api/transfers/${encodedId}/${action}`;
   const res = await fetch(primaryUrl, {
     method: 'POST',
@@ -320,7 +317,7 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
         setVariants((prev) => applyPhotosToVariants(prev));
       }
       if (Array.isArray(data.balances) && data.balances.length > 0) setBalances(data.balances);
-      if (Array.isArray(data.transfers)) {
+      if (Array.isArray(data.transfers) && data.transfers.length > 0) {
         setTransfers(
           data.transfers.map((t: TransferChallan) => ({
             ...t,
@@ -328,8 +325,24 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
           }))
         );
       }
-      if (Array.isArray(data.movements)) setMovements(data.movements);
-      if (Array.isArray(data.notifications)) setNotifications(data.notifications);
+      // Guard against empty backend arrays wiping locally recorded rows
+      if (Array.isArray(data.movements) && data.movements.length > 0) {
+        setMovements((prev) => {
+          const seen = new Set<string>();
+          const merged: StockMovement[] = [];
+          for (const row of [...(data.movements as StockMovement[]), ...prev]) {
+            const key = `${row.storeId}|${row.variantId}|${row.type}|${row.deltaQty}|${row.reference}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              merged.push(row);
+            }
+          }
+          return merged.slice(0, 200);
+        });
+      }
+      if (Array.isArray(data.notifications) && data.notifications.length > 0) {
+        setNotifications(data.notifications);
+      }
     } catch {
       setVariants((prev) => applyPhotosToVariants(prev));
     }
@@ -339,7 +352,6 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     void refreshFromBackend();
   }, []);
 
-  // Auto-sync across tabs, on window focus/visibility, and via light polling while visible
   useEffect(() => {
     let channel: BroadcastChannel | null = null;
     let debounceTimer: number | null = null;
@@ -678,7 +690,6 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     }
     setTransfers((prev) => prev.filter((t) => t.id !== transferId));
 
-    // Owner-only toast on challan deletion
     if (currentRole === 'OWNER_ADMIN' && target?.challanNo) {
       notifyTransferToast({
         challanNo: target.challanNo,
@@ -832,7 +843,6 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
     }
 
     const delta = type === 'SALE' ? -qty : qty;
-    const sku = variants.find((v) => v.id === variantId)?.sku;
 
     setBalances((prev) => {
       const exists = prev.some((b) => b.storeId === storeId && b.variantId === variantId);
@@ -859,26 +869,6 @@ export function InventoryProvider({ children }: { children: React.ReactNode }) {
       },
       ...prev,
     ]);
-
-    if (sku) {
-      void fetch('/api/sales', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          storeId,
-          sku,
-          type,
-          qty,
-          reference: billOrNote,
-          actorRole: currentRole,
-        }),
-      })
-        .then((res) => {
-          if (res.ok) void refreshFromBackend();
-        })
-        .catch(() => {});
-    }
 
     return { ok: true };
   };

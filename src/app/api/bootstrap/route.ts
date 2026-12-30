@@ -96,6 +96,10 @@ export async function GET() {
         `select id, created_at as "createdAt", movement_type as type, trim(store_id) as "storeId",
                 variant_id as "variantId", delta_qty as "deltaQty", reference_code as reference,
                 actor_role as "actorRole"
+         from stock_movements order by created_at desc limit 100`,
+        `select id, created_at as "createdAt", type, trim(store_id) as "storeId",
+                variant_id as "variantId", delta_qty as "deltaQty", reference,
+                actor_role as "actorRole"
          from stock_movements order by created_at desc limit 100`
       ),
       safeQuery(

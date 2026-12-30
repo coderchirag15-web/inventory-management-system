@@ -44,19 +44,13 @@ function buildViewerKey(req: NextRequest, role: string, rawStoreId: string): str
   const headerUserId = (req.headers.get('x-user-id') || '').trim();
   const cookieUserId = (req.cookies.get('user_id')?.value || '').trim();
   const userId = headerUserId || cookieUserId;
-
-  const storeScope = canonicalStoreScope(rawStoreId) || 'owner';
+  const storeScope = canonicalStoreScope(rawStoreId) || 'default';
   const roleScope = role || 'STORE_MANAGER';
 
-  if (userId) {
-    return roleScope === 'OWNER_ADMIN'
-      ? `user:${userId}:owner:${storeScope}`
-      : `user:${userId}:store:${storeScope}`;
+  if (roleScope === 'OWNER_ADMIN') {
+    return userId ? `user:${userId}:owner` : 'owner:global';
   }
-
-  return roleScope === 'OWNER_ADMIN'
-    ? `owner:${storeScope}`
-    : `store:${storeScope}`;
+  return userId ? `user:${userId}:store:${storeScope}` : `store:${storeScope}`;
 }
 
 async function expandStoreCandidates(
@@ -72,37 +66,33 @@ async function expandStoreCandidates(
   try {
     const storeRows = await client.query(
       `select id::text as id
-       from stores
+       from public.stores
        where lower(id::text) = any($1::text[])
           or lower(name) = any($1::text[])`,
       [Array.from(candidates)]
     );
     for (const r of storeRows.rows) candidates.add(r.id.toLowerCase());
   } catch {
-    // Ignore lookup issues if stores table differs
+    // Ignore if stores table differs
   }
 
   return Array.from(candidates).map((s) => s.toLowerCase());
 }
 
-async function ensureNotificationReadsTable(
-  client: { query: (sql: string, params?: unknown[]) => Promise<unknown> }
+async function hasNotificationReadsTable(
+  client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<{ exists: boolean }> }> }
 ): Promise<boolean> {
-  await client.query('savepoint sp_notif_reads_tbl');
   try {
-    await client.query(`
-      create table if not exists notification_reads (
-        notification_id text not null,
-        viewer_key text not null,
-        store_id text not null default '',
-        read_at timestamptz not null default now(),
-        primary key (notification_id, viewer_key)
-      )
+    const res = await client.query<{ exists: boolean }>(`
+      select exists (
+        select 1
+        from information_schema.tables
+        where table_schema = 'public'
+          and table_name = 'notification_reads'
+      ) as exists
     `);
-    await client.query('release savepoint sp_notif_reads_tbl');
-    return true;
+    return Boolean(res.rows[0]?.exists);
   } catch {
-    await client.query('rollback to savepoint sp_notif_reads_tbl');
     return false;
   }
 }
@@ -121,19 +111,22 @@ export async function GET(req: NextRequest) {
          and table_name = 'notifications'`
     );
     const cols = new Set(colsRes.rows.map((r) => r.column_name));
-    const hasReadsTable = await ensureNotificationReadsTable(client);
+    if (cols.size === 0) {
+      return NextResponse.json({ notifications: [], unreadCount: 0, role: role || null });
+    }
 
+    const readsTableExists = await hasNotificationReadsTable(client);
     const where: string[] = [];
     const params: unknown[] = [];
 
     let readsJoin = '';
     let isReadSelect = cols.has('is_read') ? 'coalesce(n.is_read, false)' : 'false';
 
-    if (hasReadsTable) {
+    if (readsTableExists && cols.has('id')) {
       params.push(viewerKey);
       const vIdx = params.length;
       readsJoin = `
-        left join notification_reads nr
+        left join public.notification_reads nr
           on nr.notification_id = n.id::text
          and nr.viewer_key = $${vIdx}
       `;
@@ -162,12 +155,17 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const orderCol = cols.has('created_at') ? 'n.created_at desc' : 'n.ctid desc';
+    const orderCol = cols.has('created_at')
+      ? 'n.created_at desc nulls last'
+      : cols.has('id')
+      ? 'n.id desc'
+      : '1';
+
     const sql = `
       select
         n.*,
         ${isReadSelect} as is_read
-      from notifications n
+      from public.notifications n
       ${readsJoin}
       ${where.length ? `where ${where.join(' and ')}` : ''}
       order by ${orderCol}
@@ -197,6 +195,7 @@ export async function GET(req: NextRequest) {
       role: role || null,
     });
   } catch (err) {
+    console.error('GET /api/notifications error:', err);
     const message = err instanceof Error ? err.message : 'Failed to load notifications.';
     return NextResponse.json({ error: message }, { status: 500 });
   } finally {
@@ -230,9 +229,9 @@ export async function PATCH(req: NextRequest) {
          and table_name = 'notifications'`
     );
     const cols = new Set(colsRes.rows.map((r) => r.column_name));
-    const hasReadsTable = await ensureNotificationReadsTable(client);
+    const readsTableExists = await hasNotificationReadsTable(client);
 
-    if (hasReadsTable) {
+    if (readsTableExists && cols.has('id')) {
       const params: unknown[] = [viewerKey, storeScope];
       const filters: string[] = [];
 
@@ -258,9 +257,9 @@ export async function PATCH(req: NextRequest) {
       }
 
       await client.query(
-        `insert into notification_reads (notification_id, viewer_key, store_id)
+        `insert into public.notification_reads (notification_id, viewer_key, store_id)
          select n.id::text, $1, $2
-         from notifications n
+         from public.notifications n
          ${filters.length ? `where ${filters.join(' and ')}` : ''}
          on conflict (notification_id, viewer_key) do nothing`,
         params
@@ -269,11 +268,7 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ ok: true, unreadCount: 0 });
     }
 
-    if (!cols.has('is_read')) {
-      return NextResponse.json({ ok: true, unreadCount: 0 });
-    }
-
-    if (rawStoreId && role !== 'OWNER_ADMIN') {
+    if (cols.has('is_read') && rawStoreId && role !== 'OWNER_ADMIN') {
       const candidates = await expandStoreCandidates(client, rawStoreId);
       const conds: string[] = [];
       if (cols.has('store_id')) conds.push('lower(store_id::text) = any($1::text[])');
@@ -282,7 +277,7 @@ export async function PATCH(req: NextRequest) {
       }
       if (conds.length > 0) {
         await client.query(
-          `update notifications set is_read = true where ${conds.join(' or ')}`,
+          `update public.notifications set is_read = true where ${conds.join(' or ')}`,
           [candidates]
         );
       }
@@ -290,6 +285,7 @@ export async function PATCH(req: NextRequest) {
 
     return NextResponse.json({ ok: true, unreadCount: 0 });
   } catch (err) {
+    console.error('PATCH /api/notifications error:', err);
     const message = err instanceof Error ? err.message : 'Failed to mark notifications read.';
     return NextResponse.json({ error: message }, { status: 500 });
   } finally {
